@@ -656,6 +656,11 @@ public:
     /// Target requirements for legal action generation.
     virtual TargetRequirements getTargetRequirements() const { return {}; }
 
+    /// [Deploy] (CR 830): gear played only to a battlefield, never recalled by
+    /// cleanup; its controller's WhenIHold fires when an OPPONENT holds there
+    /// and WhenIConquer when its controller conquers there.
+    virtual bool isDeploy() const { return false; }
+
     /// Enumerate legal targets given current game state.
     /// Default implementation uses getTargetRequirements() with standard filtering.
     /// Override for cards with unusual targeting.

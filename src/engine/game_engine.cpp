@@ -5716,6 +5716,14 @@ std::vector<Intent> GameEngine::generateMainPhaseActions(PlayerId player) const 
         play_intent.type = IntentType::PlayCard;
         play_intent.player = player;
         play_intent.card = card_id;
+        const Card* gear_card = card_registry_.get(card.card_def_id);
+        if (gear_card && gear_card->isDeploy()) {
+            for (auto& bf : state_.battlefields) {
+                play_intent.play_location = BattlefieldLocation{bf.id};
+                actions.push_back(play_intent);
+            }
+            continue;
+        }
         play_intent.play_location = BaseLocation{player};
         actions.push_back(play_intent);
     }
@@ -8918,8 +8926,10 @@ void GameEngine::recallMisplacedObjects() {
         if (obj.controller == PlayerId::None) continue;
         const LocationId home{BaseLocation{obj.controller}};
         bool recall = false;
-        if (obj.isGear() && !obj.attached_to.has_value() && obj.isAtBattlefield())
-            recall = true;
+        if (obj.isGear() && !obj.attached_to.has_value() && obj.isAtBattlefield()) {
+            const Card* gc = card_registry_.get(obj.card_def_id);
+            recall = !(gc && gc->isDeploy());
+        }
         if ((obj.isPermanent() || obj.isRune()) && !obj.attached_to.has_value() &&
             obj.isAtBase() && *obj.location != home)
             recall = true;

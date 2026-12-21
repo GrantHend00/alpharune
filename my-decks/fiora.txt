@@ -1,0 +1,44 @@
+Legend:
+1 Fiora, Grand Duelist
+
+Champion:
+1 Fiora, Victorious
+
+MainDeck:
+2 First Mate
+2 Pit Rookie
+1 Rampage
+1 Akshan, Mischievous
+3 Trifarian Captain
+1 Doran's Blade
+3 Shepherd's Heirloom
+2 Elder Dragon
+2 Mordekaiser, Dominating
+3 Rift Herald
+3 Punch First
+2 Riposte
+1 Repulse
+1 Poppy, Paragon
+2 Call to Glory
+3 Pillaged Armory
+3 Kayle, Justified
+3 Sacrifice
+1 Portable Portal
+
+Battlefields:
+1 Sunken Temple
+1 Risen Altar
+1 Monastery of Hirana
+
+Runes:
+8 Body Rune
+4 Order Rune
+
+Sideboard:
+1 Elder Dragon
+2 Salvage
+2 Stalwart Goatherd
+1 Sabotage
+1 Repulse
+1 Rampage
+2 Decree of Strength

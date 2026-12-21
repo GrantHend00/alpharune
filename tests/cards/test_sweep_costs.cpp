@@ -2428,7 +2428,8 @@ TEST_F(SweepCostsTest, FinalizePassSpellDeclarationsMatchTheirPickLists) {
         if (plays.empty() || (id == 606 && board == 1)) {
             plays.clear();
             for (int i = 0; i < 4; ++i) addToDeck(P2, kPoutyPoro);
-            const auto src = pushSpellOnChain(P2, 836);   // Dredge Up
+            // Hush (956) counters only a spell with Power cost 2 or more.
+            const auto src = pushSpellOnChain(P2, id == CardDefId{956} ? CardDefId{956} : CardDefId{836});   // else Dredge Up
             state.chain.items.back().targets = {mine[1].first};
             state.chain.items.back().chosen_objects = {mine[1].first};
             o(src).owner = P2;

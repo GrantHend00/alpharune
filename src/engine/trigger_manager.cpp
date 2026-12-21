@@ -1411,6 +1411,24 @@ void TriggerManager::onScore(const ScoreEvent& e) {
         }
     }
 
+    // [Deploy] gear here (CR 830): collected first, firing may edit zones.
+    {
+        std::vector<std::pair<GameObjectId, PlayerId>> deployed;
+        for (const auto& [id, obj] : state_.objects.onBoard()) {
+            if (!obj.isGear() || !obj.location.has_value() || *obj.location != LocationId{bf_loc}) continue;
+            const Card* c = card_registry_.get(obj.card_def_id);
+            if (c && c->isDeploy()) deployed.emplace_back(id, obj.controller);
+        }
+        std::sort(deployed.begin(), deployed.end());
+        for (const auto& [id, owner] : deployed) {
+            if (e.method == ScoreMethod::Conquer && owner == e.player &&
+                cardFiresOn(card_registry_, state_.getObject(id).card_def_id, TriggerType::WhenIConquer))
+                fireTrigger(id, owner, 0, TriggerType::WhenIConquer);
+            if (e.method == ScoreMethod::Hold && owner != e.player)
+                fireTrigger(id, owner, 0, TriggerType::WhenIHold);
+        }
+    }
+
     // Battlefield triggers
     for (auto& bf : state_.battlefields) {
         if (bf.id != e.battlefield) continue;

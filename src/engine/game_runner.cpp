@@ -4,7 +4,10 @@
 #include "io/replay_writer.h"
 #include "io/state_renderer.h"
 
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <set>
 #include <iomanip>
 #include <iostream>
 #include <random>
@@ -144,10 +147,34 @@ GameResult GameRunner::run() {
         throw inThisGame(e);
     }
 
+    // Optional per-game record for matchup analysis (RB_LOG=<file>).
+    const char* rb_log = std::getenv("RB_LOG");
+    std::ostringstream rb_plays, rb_scores;
+    std::string rb_hand[2];
+    if (rb_log) {
+        events.on_card_played.connect([&](const CardPlayedEvent& e) {
+            const auto& st = engine.state();
+            if (!st.objectExists(e.object)) return;
+            rb_plays << (e.player == PlayerId::Player1 ? "1|" : "2|") << st.turn.turn_number << "|"
+                     << std::string(st.getObject(e.object).name) << ";";
+        });
+        events.on_score.connect([&](const ScoreEvent& e) {
+            rb_scores << (e.player == PlayerId::Player1 ? "1|" : "2|")
+                      << (e.method == ScoreMethod::Conquer ? "C" : "H") << "|"
+                      << engine.state().turn.turn_number << ";";
+        });
+    }
+
     // Decision callback feeds the HTML replay writer when --render is on.
     engine.on_decision = [&](const GameState& state,
                               const std::vector<Intent>& actions,
                               const Intent& chosen) {
+        if (rb_log && state.turn.phase == TurnPhase::MainPhase) {
+            const int i = state.turn.turn_player == PlayerId::Player1 ? 0 : 1;
+            if (rb_hand[i].empty())
+                for (auto id : state.player(state.turn.turn_player).hand)
+                    rb_hand[i] += std::string(state.getObject(id).name) + ";";
+        }
         if (replay) {
             replay->recordDecision(state, actions, chosen, renderer);
         }
@@ -185,6 +212,15 @@ GameResult GameRunner::run() {
             std::cout << "\n── Game " << (config_.game_index + 1)
                       << " [seed=" << game_seed << "] log ──\n"
                       << log_buffer.str();
+        }
+
+        if (rb_log) {
+            std::ofstream out(rb_log, std::ios::app);
+            out << game_seed << '\t'
+                << (engine.state().turn.starting_player == PlayerId::Player1 ? 1 : 2) << '\t'
+                << (result.winner == PlayerId::Player1 ? 1 : result.winner == PlayerId::Player2 ? 2 : 0) << '\t'
+                << result.total_turns << '\t' << result.final_scores[0] << '\t' << result.final_scores[1] << '\t'
+                << rb_hand[0] << '\t' << rb_hand[1] << '\t' << rb_plays.str() << '\t' << rb_scores.str() << '\n';
         }
 
         // Per-game result (only for small batches)
