@@ -1,3 +1,6 @@
+#include <atomic>
+#include <cstdio>
+#include "strategy/position_evaluator.h"
 #include "mcts_agent.h"
 
 #include "core/game_state.h"
@@ -63,7 +66,7 @@ public:
 
         const auto& p1 = s.player(PlayerId::Player1);
         const auto& p2 = s.player(PlayerId::Player2);
-        const double victory = std::max(1, s.mode.victory_score);
+        const double victory = std::max(1, s.effectiveVictoryScore());
 
         // Score-only heuristic. A previous version added might / units /
         // hand-size signals; they appeared to mislead MCTS at low sim
@@ -74,9 +77,28 @@ public:
         // to disentangle them via tree expansion. With more sims this
         // could be reintroduced as a tunable; today, keep it minimal.
         double val = static_cast<double>(p1.score - p2.score) / victory;
+        if (use_v2a) {
+            // v2a replaces the score-only value; terminal states returned above are unchanged.
+            return {PositionEvaluator::value(s, PlayerId::Player1),
+                    -PositionEvaluator::value(s, PlayerId::Player1)};
+        }
+        if (use_cards) val += cardValue(s, PlayerId::Player1) - cardValue(s, PlayerId::Player2);
         if (val >  1.0) val =  1.0;
         if (val < -1.0) val = -1.0;
         return {val, -val};
+    }
+
+    /// Experimental card-economy term (RB_CARDS="<per card in hand>,<per Might on board>").
+    /// A card is a resource: spending it must buy something on the board, so a
+    /// play that changes nothing now scores slightly worse than holding the card.
+    bool use_cards = false;
+    /// RB_EVAL=v2a (per seat via RB_EVAL_SEATS, default "1"): the position evaluator in strategy/.
+    bool use_v2a = false;
+    double hand_w = 0.0, might_w = 0.0;
+    double cardValue(const GameState& s, PlayerId p) const {
+        double might = 0.0;
+        for (auto uid : s.allUnitsControlledBy(p)) might += s.getObject(uid).current_might;
+        return hand_w * static_cast<double>(s.player(p).hand.size()) + might_w * might;
     }
 
     /// Prior weight of one Intent, before normalisation (see Prior()).
@@ -599,9 +621,18 @@ private:
             chosen = candidates[candidates.size() == 1 ? 0 : dist(rng_)];
         }
         root_[chosen].visits++;
-        world.ApplyAction(offered[chosen]);
-        const std::vector<double> returns = simulate(world);
-        root_[chosen].return_sum += returns[player];
+        try {
+            world.ApplyAction(offered[chosen]);
+            const std::vector<double> returns = simulate(world);
+            root_[chosen].return_sum += returns[player];
+        } catch (const std::exception& e) {
+            // An engine error inside an imagined world (typically a card sampled into a hidden
+            // hand): drop this simulation instead of aborting the run, and say so a few times.
+            root_[chosen].visits--;
+            if (root_[chosen].visits == 0) root_.erase(chosen);
+            static std::atomic<int> reported{0};
+            if (reported++ < 5) std::fprintf(stderr, "[search] skipped a simulation: %s\n", e.what());
+        }
     }
 
     std::vector<double> simulate(::open_spiel::State& state) {
@@ -668,6 +699,9 @@ private:
 
     std::mt19937_64 rng_;
     std::shared_ptr<::open_spiel::algorithms::Evaluator> evaluator_;
+public:
+    void setUct(double c) { uct_c_ = c; }
+private:
     double uct_c_;
     int max_simulations_;
     bool root_player_keys_;
@@ -690,6 +724,7 @@ struct IsMctsAgent::Impl {
     SearchSummary last;
     bool check_worlds = false;
     long worlds_checked = 0;
+    std::shared_ptr<RiftboundHeuristicEvaluator> evaluator;
 
     Impl(std::string d1, std::string d2,
          uint64_t engine_seed, uint64_t mcts_seed, int sim_count, WorldModel model,
@@ -703,9 +738,10 @@ struct IsMctsAgent::Impl {
         }
         mirror = std::make_unique<LiveMirror>(game, engine_seed,
                                               mcts_seed ^ 0xC3C3C3C3u);
+        evaluator = std::make_shared<RiftboundHeuristicEvaluator>();
         search = std::make_unique<IsMctsSearch>(
             /*seed=*/mcts_seed ^ 0x3C3C3C3Cu,
-            std::make_shared<RiftboundHeuristicEvaluator>(),
+            evaluator,
             /*uct_c=*/2.0,
             /*max_simulations=*/sims,
             /*root_player_keys=*/model == WorldModel::Sampled);
@@ -787,6 +823,34 @@ Intent IsMctsAgent::selectAction(const GameState& state,
     if (!os_state || os_state->IsTerminal()) return unsearched();
 
     const PlayerId observer = decidingPlayer(state, legal_actions);
+    {
+        // RB_UCT=<c> with RB_UCT_SEATS ("1", "2" or "12"; default "1"): per-seat exploration constant.
+        const char* rb_uct = std::getenv("RB_UCT");
+        const char* us = std::getenv("RB_UCT_SEATS");
+        const std::string useats = us ? us : "1";
+        const bool mine = rb_uct && useats.find(observer == PlayerId::Player1 ? '1' : '2') != std::string::npos;
+        impl_->search->setUct(mine ? std::atof(rb_uct) : 2.0);
+    }
+    {
+        const char* rb_eval = std::getenv("RB_EVAL");
+        const char* es = std::getenv("RB_EVAL_SEATS");
+        const std::string eseats = es ? es : "1";
+        impl_->evaluator->use_v2a = rb_eval && std::string(rb_eval) == "v2a" &&
+            eseats.find(observer == PlayerId::Player1 ? '1' : '2') != std::string::npos;
+    }
+    {
+        const char* rb_cards = std::getenv("RB_CARDS");
+        const char* rb_seats = std::getenv("RB_CARDS_SEATS");  // "1", "2" or "12"; default "1"
+        const std::string seats = rb_seats ? rb_seats : "1";
+        impl_->evaluator->use_cards = rb_cards &&
+            seats.find(observer == PlayerId::Player1 ? '1' : '2') != std::string::npos;
+        if (impl_->evaluator->use_cards) {
+            double h = 0.0, m = 0.0;
+            if (std::sscanf(rb_cards, "%lf,%lf", &h, &m) < 2) { h = 0.01; m = 0.005; }
+            impl_->evaluator->hand_w = h;
+            impl_->evaluator->might_w = m;
+        }
+    }
     impl_->last = impl_->search->step(
         [&]() { return impl_->makeWorld(*os_state, observer); }, legal_actions);
     return legal_actions[impl_->last.chosen];
