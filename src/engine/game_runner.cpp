@@ -165,10 +165,56 @@ GameResult GameRunner::run() {
         });
     }
 
+    // Optional per-turn position record for learning experiments (RB_POS=<file>):
+    // one row at the first main-phase decision of each turn, from the turn
+    // player's point of view ("self"), labelled with the winner after the game.
+    const char* rb_pos = std::getenv("RB_POS");
+    std::ostringstream rb_pos_rows;
+    int rb_pos_last_turn = -1;
+    auto rb_pos_snapshot = [&](const GameState& st, int kind) {
+        const PlayerId me = st.turn.turn_player, op = opponent(me);
+        auto side = [&](PlayerId p) {
+            const auto& ps = st.player(p);
+            int runes = 0, ready = 0, bunits = 0, funits = 0, bmight = 0, fmight = 0, gear = 0;
+            for (const auto& [id, o] : st.objects.atLocation(LocationId{BaseLocation{p}})) {
+                if (o.controller != p) continue;
+                if (o.isRune()) { ++runes; if (!o.is_exhausted) ++ready; }
+                else if (o.isUnit()) { ++bunits; bmight += o.current_might; }
+                else if (o.isGear()) ++gear;
+            }
+            for (auto uid : st.allUnitsControlledBy(p)) {
+                const auto& o = st.getObject(uid);
+                if (o.isAtBattlefield()) { ++funits; fmight += o.current_might; }
+            }
+            int legend_ready = 0, champ_out = 0, bfs = 0;
+            if (ps.legend_zone != kInvalidId && st.objectExists(ps.legend_zone))
+                legend_ready = st.getObject(ps.legend_zone).is_exhausted ? 0 : 1;
+            if (ps.chosen_champion != kInvalidId && st.objectExists(ps.chosen_champion) &&
+                st.getObject(ps.chosen_champion).location.has_value()) champ_out = 1;
+            for (const auto& bf : st.battlefields) if (bf.controller == p) ++bfs;
+            std::ostringstream o;
+            o << ps.score << '\t' << runes << '\t' << ready << '\t' << ps.hand.size() << '\t'
+              << ps.main_deck.size() << '\t' << bunits << '\t' << bmight << '\t' << funits << '\t'
+              << fmight << '\t' << gear << '\t' << legend_ready << '\t' << champ_out << '\t' << bfs;
+            return o.str();
+        };
+        rb_pos_rows << config_.game_index << '\t' << (me == PlayerId::Player1 ? 1 : 2) << '\t'
+                    << st.turn.turn_number << '\t' << kind << '\t' << (st.turn.starting_player == me ? 1 : 0) << '\t'
+                    << side(me) << '\t' << side(op) << '\n';
+    };
+
     // Decision callback feeds the HTML replay writer when --render is on.
     engine.on_decision = [&](const GameState& state,
                               const std::vector<Intent>& actions,
                               const Intent& chosen) {
+        if (rb_pos && state.turn.phase == TurnPhase::MainPhase &&
+            state.turn.turn_number != rb_pos_last_turn && !state.battlefields.empty()) {
+            rb_pos_last_turn = state.turn.turn_number;
+            rb_pos_snapshot(state, 0);
+        }
+        if (rb_pos && state.turn.phase == TurnPhase::MainPhase &&
+            chosen.type == IntentType::EndTurn && !state.battlefields.empty())
+            rb_pos_snapshot(state, 1);
         if (rb_log && state.turn.phase == TurnPhase::MainPhase) {
             const int i = state.turn.turn_player == PlayerId::Player1 ? 0 : 1;
             if (rb_hand[i].empty())
@@ -214,6 +260,20 @@ GameResult GameRunner::run() {
                       << log_buffer.str();
         }
 
+        if (rb_pos) {
+            // Winner label per row: 1 if the turn player (the row's seat) won, 0 if lost, 2 draw.
+            std::istringstream in(rb_pos_rows.str());
+            std::ostringstream outrows;
+            std::string line;
+            while (std::getline(in, line)) {
+                const int seat = std::atoi(line.c_str() + line.find('\t') + 1);
+                const int win = result.winner == PlayerId::None ? 2
+                              : ((result.winner == PlayerId::Player1 ? 1 : 2) == seat ? 1 : 0);
+                outrows << line << '\t' << win << '\n';
+            }
+            std::ofstream out(rb_pos, std::ios::app);
+            out << outrows.str();
+        }
         if (rb_log) {
             std::ofstream out(rb_log, std::ios::app);
             out << game_seed << '\t'

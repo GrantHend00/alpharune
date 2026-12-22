@@ -571,6 +571,7 @@ void EffectExecutor::killObject(GameObjectId target) {
 
     auto was_at = obj.location;
     auto controller = obj.controller;
+    if (obj.isGear()) state_.player(controller).gear_died_this_turn = true;
 
     if (obj.isUnit()) {
         // Everything that can replace this death — on the unit, on its

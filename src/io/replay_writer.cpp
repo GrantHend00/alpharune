@@ -59,6 +59,122 @@ const std::map<std::string, std::string>& ReplayWriter::loadCardImageMap() {
     return cached;
 }
 
+namespace {
+
+// Structured copy of the board for the visual viewer (the ASCII board stays for the text view).
+nlohmann::json objectJson(const CardDB& db, const GameState& st, GameObjectId id) {
+    nlohmann::json j;
+    const auto& o = st.getObject(id);
+    j["name"] = std::string(o.name);
+    j["id"] = static_cast<long long>(id.raw());
+    if (o.isUnit()) {
+        j["t"] = "unit";
+        j["m"] = o.current_might;
+        if (o.damage_marked > 0) j["dmg"] = o.damage_marked;
+    } else if (o.isGear()) j["t"] = "gear";
+    else if (o.isSpell()) j["t"] = "spell";
+    else if (o.isRune()) j["t"] = "rune";
+    else j["t"] = "other";
+    j["x"] = o.is_exhausted ? 1 : 0;
+    if (o.buff_count > 0) j["buf"] = o.buff_count;
+    if (o.isEmpowered()) j["emp"] = 1;
+    if (o.card_def_id != kInvalidId) {
+        const auto& def = db.get(o.card_def_id);
+        if (def.energy_cost > 0) j["e"] = def.energy_cost;
+        if (def.power_cost > 0) j["p"] = def.power_cost;
+    }
+    std::string kws;
+    auto add = [&](Keyword kw, const char* abbr, int val = 0) {
+        if (!o.keywords.has(kw)) return;
+        if (!kws.empty()) kws += ",";
+        kws += abbr;
+        if (val > 1) kws += std::to_string(val);
+    };
+    add(Keyword::Assault, "Assault", o.assault_value);
+    add(Keyword::Shield, "Shield", o.shield_value);
+    add(Keyword::Deflect, "Deflect", o.deflect_value);
+    add(Keyword::Ganking, "Ganking");
+    add(Keyword::Tank, "Tank");
+    add(Keyword::Accelerate, "Accelerate");
+    add(Keyword::Hidden, "Hidden");
+    add(Keyword::Temporary, "Temporary");
+    add(Keyword::Deathknell, "Deathknell");
+    add(Keyword::Action, "Action");
+    add(Keyword::Reaction, "Reaction");
+    if (!kws.empty()) j["kw"] = kws;
+    if (!o.domains.empty()) j["dom"] = toString(o.domains.front());
+    return j;
+}
+
+nlohmann::json boardJson(const CardDB& db, const GameState& st) {
+    nlohmann::json b;
+    b["turn"] = st.turn.turn_number;
+    b["phase"] = toString(st.turn.phase);
+    b["tp"] = st.turn.turn_player == PlayerId::Player1 ? 0 : 1;
+    b["W"] = st.effectiveVictoryScore();
+    b["players"] = nlohmann::json::array();
+    for (auto p : {PlayerId::Player1, PlayerId::Player2}) {
+        const auto& ps = st.player(p);
+        nlohmann::json pj;
+        pj["score"] = ps.score;
+        pj["deck"] = ps.main_deck.size();
+        pj["runeDeck"] = ps.rune_deck.size();
+        pj["poolE"] = ps.rune_pool.energy;
+        pj["poolP"] = ps.rune_pool.totalPower();
+        if (ps.legend_zone != kInvalidId && st.objectExists(ps.legend_zone)) {
+            const auto& l = st.getObject(ps.legend_zone);
+            pj["legend"] = {{"name", std::string(l.name)}, {"x", l.is_exhausted ? 1 : 0}};
+        }
+        if (ps.champion_zone != kInvalidId && st.objectExists(ps.champion_zone)) {
+            const auto& c = st.getObject(ps.champion_zone);
+            nlohmann::json cj = {{"name", std::string(c.name)},
+                                 {"inZone", c.zone == ZoneType::ChampionZone ? 1 : 0},
+                                 {"m", c.base_might}};
+            if (c.card_def_id != kInvalidId) {
+                const auto& def = db.get(c.card_def_id);
+                cj["e"] = def.energy_cost;
+                cj["p"] = def.power_cost;
+            }
+            pj["champion"] = cj;
+        }
+        pj["hand"] = nlohmann::json::array();
+        for (auto id : ps.hand) if (st.objectExists(id)) pj["hand"].push_back(objectJson(db, st, id));
+        pj["trash"] = nlohmann::json::array();
+        for (auto id : ps.trash) if (st.objectExists(id)) pj["trash"].push_back(std::string(st.getObject(id).name));
+        pj["banish"] = nlohmann::json::array();
+        for (auto id : ps.banishment) if (st.objectExists(id)) pj["banish"].push_back(std::string(st.getObject(id).name));
+        pj["runes"] = nlohmann::json::array();
+        for (auto id : st.runesInBase(p)) if (st.objectExists(id)) pj["runes"].push_back(objectJson(db, st, id));
+        pj["baseUnits"] = nlohmann::json::array();
+        pj["baseGear"] = nlohmann::json::array();
+        for (const auto& [id, o] : st.objects) {
+            if (!o.location.has_value() || *o.location != LocationId{BaseLocation{p}}) continue;
+            if (o.isUnit()) pj["baseUnits"].push_back(objectJson(db, st, id));
+            else if (o.isGear()) pj["baseGear"].push_back(objectJson(db, st, id));
+        }
+        b["players"].push_back(std::move(pj));
+    }
+    b["bf"] = nlohmann::json::array();
+    for (const auto& bf : st.battlefields) {
+        nlohmann::json bj;
+        bj["name"] = StateRenderer::battlefieldLabel(st, bf.id);
+        bj["ctrl"] = bf.controller.has_value() ? (*bf.controller == PlayerId::Player1 ? 1 : 2) : 0;
+        bj["contested"] = bf.is_contested ? 1 : 0;
+        bj["combat"] = bf.combat_in_progress ? 1 : 0;
+        bj["showdown"] = bf.showdown_in_progress ? 1 : 0;
+        bj["facedown"] = bf.facedown.size();
+        for (auto p : {PlayerId::Player1, PlayerId::Player2}) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (auto id : st.unitsAt(BattlefieldLocation{bf.id}, p)) arr.push_back(objectJson(db, st, id));
+            bj[p == PlayerId::Player1 ? "p1" : "p2"] = std::move(arr);
+        }
+        b["bf"].push_back(std::move(bj));
+    }
+    return b;
+}
+
+}  // namespace
+
 ReplayWriter::ReplayWriter(const CardDB& db, const std::string& output_path)
     : db_(db), output_path_(output_path) {}
 
@@ -70,6 +186,15 @@ void ReplayWriter::setNextWinProb(double mean_value, int sims, int deciding_play
     pending_mcts_value_  = mean_value;
     pending_mcts_sims_   = sims;
     pending_mcts_player_ = deciding_player;
+}
+
+void ReplayWriter::setNextSearch(int player, int sims, double root_value,
+                                 const std::vector<int>& visits,
+                                 const std::vector<double>& values) {
+    nlohmann::json j;
+    j["p"] = player; j["sims"] = sims; j["root"] = root_value;
+    j["visits"] = visits; j["values"] = values;
+    pending_search_json_ = j.dump();
 }
 
 void ReplayWriter::addTraceLine(const std::string& line) {
@@ -135,6 +260,7 @@ void ReplayWriter::recordPhaseSeam(const GameState& state,
 
     if (new_phase != TurnPhase::Mulligan) {
         snap.board_ascii = renderer.render(state);
+        snap.board_json = boardJson(db_, state).dump();
     }
 
     std::ostringstream dec;
@@ -181,6 +307,24 @@ void ReplayWriter::recordDecision(const GameState& state,
     // Board ASCII (only for non-mulligan)
     if (state.turn.phase != TurnPhase::Mulligan) {
         snap.board_ascii = renderer.render(state);
+        snap.board_json = boardJson(db_, state).dump();
+    }
+    if (legal_actions.size() > 1) {
+        nlohmann::json oj;
+        oj["p"] = chosen_action.player == PlayerId::Player1 ? 0 : 1;
+        oj["chosen"] = -1;
+        oj["opts"] = nlohmann::json::array();
+        for (size_t i = 0; i < legal_actions.size(); ++i) {
+            oj["opts"].push_back(renderer.renderChosenAction(state, legal_actions[i]));
+            if (oj["chosen"] == -1 && renderer.renderChosenAction(state, legal_actions[i]) ==
+                                         renderer.renderChosenAction(state, chosen_action))
+                oj["chosen"] = static_cast<int>(i);
+        }
+        snap.options_json = oj.dump();
+    }
+    if (!pending_search_json_.empty()) {
+        snap.search_json = std::move(pending_search_json_);
+        pending_search_json_.clear();
     }
 
     // Decision text
@@ -441,6 +585,9 @@ pre {
              << ", s: " << snap.mcts_sims
              << ", mp: " << snap.mcts_player
              << ", seam: " << (snap.is_seam ? 1 : 0)
+             << ", b: " << (snap.board_json.empty() ? std::string("null") : snap.board_json)
+             << ", o: " << (snap.options_json.empty() ? std::string("null") : snap.options_json)
+             << ", sr: " << (snap.search_json.empty() ? std::string("null") : snap.search_json)
              << ", phase: \"" << escapeJs(snap.seam_phase) << "\"\n";
         file << "}";
         if (i + 1 < snapshots_.size()) file << ",";

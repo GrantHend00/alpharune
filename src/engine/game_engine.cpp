@@ -3695,6 +3695,17 @@ void GameEngine::executePlayCard(const Intent& intent) {
     if (!intent.use_alt_play_cost && !paid_via_grant)
         prepay = payAdditionalPlayCosts(intent.player, intent.card, location_power);
 
+    if (intent.play_location.has_value() &&
+        std::holds_alternative<BattlefieldLocation>(*intent.play_location) &&
+        (card.isUnit() || card.isGear()) && state_.turn.turn_player == intent.player) {
+        const auto bf_id = std::get<BattlefieldLocation>(*intent.play_location).id;
+        for (auto& bf : state_.battlefields) {
+            if (bf.id != bf_id) continue;
+            int& last = bf.played_here_turn[playerIndex(intent.player)];
+            if (last != state_.turn.turn_number) ps.quote_play_discount = bf.first_play_discount;
+            last = state_.turn.turn_number;
+        }
+    }
     ps.current_play_source = play_source;
     if (intent.use_alt_play_cost) {
         // Alternative play cost (Jhin, Meticulous Killer: "play me for [B]"):
@@ -3716,6 +3727,7 @@ void GameEngine::executePlayCard(const Intent& intent) {
         payCardCost(intent.player, intent.card, prepay);
     }
     ps.current_play_source = Intent::PlaySource::Hand;
+    ps.quote_play_discount = 0;
 
     // A battlefield's pay-to-play-here additional cost (Dragon Roost).
     if (intent.pay_location_cost && intent.play_location.has_value() &&
@@ -5649,10 +5661,19 @@ std::vector<Intent> GameEngine::generateMainPhaseActions(PlayerId player) const 
             }
         }
         const bool printed_ok = canAfford(player, card_id);
-        if (!printed_ok && !alt_ok) continue;
+        // Affordable at this battlefield only thanks to its first-play discount.
+        auto discounted_ok = [&](const BattlefieldState& bf) {
+            if (bf.first_play_discount <= 0 || state_.turn.turn_player != player ||
+                bf.played_here_turn[playerIndex(player)] == state_.turn.turn_number) return false;
+            return canAffordWith(player, card_id, 0, {bf.first_play_discount, 0, false});
+        };
+        bool any_discount = false;
+        if (!printed_ok)
+            for (auto& bf : state_.battlefields) any_discount = any_discount || discounted_ok(bf);
+        if (!printed_ok && !alt_ok && !any_discount) continue;
 
         for (int alt = 0; alt < 2; ++alt) {
-            if (alt == 0 && !printed_ok) continue;
+            if (alt == 0 && !printed_ok && !any_discount) continue;
             if (alt == 1 && !alt_ok) continue;
             Intent play_intent;
             play_intent.type = IntentType::PlayCard;
@@ -5663,6 +5684,7 @@ std::vector<Intent> GameEngine::generateMainPhaseActions(PlayerId player) const 
             // NARROWING hook (Perched Grimwyrm): the card dictates its own legal
             // play locations and suppresses the default base + BF plays entirely.
             if (card_obj && card_obj->restrictsPlayLocations()) {
+                if (alt == 0 && !printed_ok) continue;
                 for (const auto& loc : card_obj->getPlayLocations(state_, player)) {
                     Intent restricted = play_intent;
                     restricted.play_location = loc;
@@ -5673,7 +5695,7 @@ std::vector<Intent> GameEngine::generateMainPhaseActions(PlayerId player) const 
 
             // Can always play to base (CR 355.2.a)
             play_intent.play_location = BaseLocation{player};
-            actions.push_back(play_intent);
+            if (alt == 1 || printed_ok) actions.push_back(play_intent);
 
             // Mageseeker Warden: while it restricts this player, units may be
             // played ONLY to base — skip all battlefield plays.
@@ -5682,6 +5704,7 @@ std::vector<Intent> GameEngine::generateMainPhaseActions(PlayerId player) const 
             for (auto& bf : state_.battlefields) {
                 if (bf.blocks_unit_play) continue;  // Rockfall Path
                 const bool can_play_here = unitPlayableAt(card_obj, player, bf, &card);
+                if (alt == 0 && !printed_ok && !(can_play_here && discounted_ok(bf))) continue;
 
                 if (can_play_here) {
                     Intent bf_play = play_intent;
@@ -5710,7 +5733,9 @@ std::vector<Intent> GameEngine::generateMainPhaseActions(PlayerId player) const 
         if (locked_out) break;
         auto& card = state_.getObject(card_id);
         if (!card.isGear()) continue;
-        if (!canAfford(player, card_id)) continue;
+        const bool gear_ok = canAfford(player, card_id);
+        const Card* deploy_card = card_registry_.get(card.card_def_id);
+        if (!gear_ok && !(deploy_card && deploy_card->isDeploy())) continue;
 
         Intent play_intent;
         play_intent.type = IntentType::PlayCard;
@@ -5720,6 +5745,13 @@ std::vector<Intent> GameEngine::generateMainPhaseActions(PlayerId player) const 
         if (gear_card && gear_card->isDeploy()) {
             for (auto& bf : state_.battlefields) {
                 play_intent.play_location = BattlefieldLocation{bf.id};
+                if (!gear_ok) {
+                    if (bf.first_play_discount <= 0 || state_.turn.turn_player != player ||
+                        bf.played_here_turn[playerIndex(player)] == state_.turn.turn_number)
+                        continue;
+                    if (!canAffordWith(player, card_id, 0, {bf.first_play_discount, 0, false}))
+                        continue;
+                }
                 actions.push_back(play_intent);
             }
             continue;
@@ -7969,6 +8001,7 @@ void GameEngine::recalculateAuras() {
     // Per-BF aura-derived flags (Mageseeker Investigator / Noxus Saboteur /
     // Altar of Blood). Reset here; re-asserted by unit/BF applyPassiveAura.
     for (auto& bf : state_.battlefields) {
+        bf.first_play_discount = 0;                        // Hunters' Circle
         bf.multi_move_tax[0] = bf.multi_move_tax[1] = 0;   // Mageseeker Investigator
         bf.opp_hidden_unrevealable[0] = bf.opp_hidden_unrevealable[1] = false;
         bf.ignore_tank[0] = bf.ignore_tank[1] = false;   // Dune Surfer
@@ -9453,7 +9486,7 @@ EffectiveCardCost effectiveCardCost(const GameState& state, const CardDef& def,
     }
     // A per-target discount staged by executePlaySpell ("your spells that
     // choose me cost [1] less"), and what an additional cost took off.
-    free_reduction += ps.transient_play_discount + adj.energy_reduction;
+    free_reduction += ps.transient_play_discount + adj.energy_reduction + ps.quote_play_discount;
 
     int energy_needed = base_energy + increases;
     // Discounts may be applied in any order (CR 356.4.d.1); the limited ones

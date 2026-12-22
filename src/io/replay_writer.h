@@ -57,6 +57,12 @@ public:
     /// reads as "no estimate."
     void setNextWinProb(double mean_value, int sims, int deciding_player);
 
+    /// Attach a search summary (per-option visits and mean value) to the NEXT
+    /// recordDecision call. Arrays are indexed like that call's legal_actions.
+    /// `player` is 0 for P1, 1 for P2. Cleared after consumption.
+    void setNextSearch(int player, int sims, double root_value,
+                       const std::vector<int>& visits, const std::vector<double>& values);
+
     /// Write the HTML file. Call once at game end.
     void writeHtml();
 
@@ -89,6 +95,9 @@ private:
         // snapshots leave is_seam=false.
         bool        is_seam = false;
         std::string seam_phase;       // e.g. "Channel Phase"
+        std::string board_json;       // structured board (JSON text) for the visual viewer
+        std::string options_json;     // {p, chosen, opts:[text...]} for the decision panel
+        std::string search_json;      // per-option search result (JSON text) or empty
     };
 
     std::vector<Snapshot> snapshots_;
@@ -98,6 +107,7 @@ private:
     double pending_mcts_value_  = -2.0;
     int    pending_mcts_sims_   = 0;
     int    pending_mcts_player_ = -1;
+    std::string pending_search_json_;
 
     static std::string escapeHtml(const std::string& s);
     static std::string escapeJs(const std::string& s);

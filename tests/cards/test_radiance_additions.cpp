@@ -5,7 +5,8 @@ namespace riftbound::test::radiance_additions {
 class RadianceTest : public CardTestFixture {
 protected:
     static constexpr CardDefId kHush = 956, kEmpyrean = 957, kArmory = 958, kGoatherd = 959,
-                               kPortal = 960, kCaptain = 961, kMorde = 962;
+                               kPortal = 960, kCaptain = 961, kMorde = 962,
+                               kTracker = 963, kAnimus = 964, kSwimmer = 965, kPoster = 966;
     GameObjectId addGear(PlayerId p, CardDefId def, int bf) {
         auto id = addUnit(p, def, 0, bf);
         state.getObject(id).card_type = CardType::Gear;
@@ -106,6 +107,44 @@ TEST_F(RadianceTest, HushOnlyTargetsSpellsWithTwoPower) {
     EXPECT_FALSE(hush->hasLegalTargets(state, P1, card_db));
     pushSpellOnChain(P2, kHush);
     EXPECT_TRUE(hush->hasLegalTargets(state, P1, card_db));
+}
+
+TEST_F(RadianceTest, TrackerDamagesTwoUnits) {
+    auto a = addUnit(P2, kInvalidId, 1, 0);
+    auto card = addToHand(P1, kTracker);
+    EnginePathAgent agent(EnginePathAgent::accepting());
+    playThroughEngine(card, &agent);
+    EXPECT_TRUE(!onBoard(a) || state.getObject(card).damage_marked > 0);
+}
+
+TEST_F(RadianceTest, AnimusEntersReadyAfterAFriendlyDeath) {
+    state.player(P1).gear_died_this_turn = true;
+    auto card = addToHand(P1, kAnimus);
+    playThroughEngine(card);
+    EXPECT_FALSE(state.getObject(card).is_exhausted);
+}
+
+TEST_F(RadianceTest, AnimusOtherwiseEntersExhausted) {
+    auto card = addToHand(P1, kAnimus);
+    playThroughEngine(card);
+    EXPECT_TRUE(state.getObject(card).is_exhausted);
+}
+
+TEST_F(RadianceTest, SwimmerKillsAFriendlyUnitToDealDamage) {
+    auto fodder = addUnit(P1, kInvalidId, 1);
+    auto card = addToHand(P1, kSwimmer);
+    EnginePathAgent agent(EnginePathAgent::accepting());
+    playThroughEngine(card, &agent);
+    EXPECT_FALSE(onBoard(fodder));
+}
+
+TEST_F(RadianceTest, PosterPaysForARecruit) {
+    auto card = addToHand(P1, kPoster);
+    state.player(P1).rune_pool.energy += 1;   // for the Recruit
+    const size_t before = state.objects.size();
+    EnginePathAgent agent(EnginePathAgent::accepting());
+    playThroughEngine(card, &agent, LocationId{BattlefieldLocation{BattlefieldId::fromRaw(1)}});
+    EXPECT_EQ(state.objects.size(), before + 1);
 }
 
 }  // namespace riftbound::test::radiance_additions

@@ -798,10 +798,23 @@ int main(int argc, char* argv[]) {
             [rp = replay.get(), &renderer, &engine](const PhaseChangedEvent& e) {
                 rp->recordPhaseSeam(engine.state(), e.old_phase, e.new_phase, renderer);
             });
-        engine.on_decision = [rp = replay.get(), &renderer](
+        engine.on_decision = [rp = replay.get(), &renderer, &agent1, &agent2](
                                  const GameState& s,
                                  const std::vector<Intent>& actions,
                                  const Intent& chosen) {
+            // If the seat that just answered is a search bot, attach what it saw
+            // (visits and mean value per option) so the viewer can show its reasoning.
+            if (!actions.empty()) {
+                const PlayerId who = decidingPlayer(s, actions);
+                auto* bot = dynamic_cast<IsMctsAgent*>(
+                    (who == PlayerId::Player1 ? agent1 : agent2).get());
+                if (bot) {
+                    const auto& ls = bot->lastSearch();
+                    if (ls.searched && ls.visits.size() == actions.size())
+                        rp->setNextSearch(who == PlayerId::Player1 ? 0 : 1, ls.simulations,
+                                          ls.root_value, ls.visits, ls.value);
+                }
+            }
             rp->recordDecision(s, actions, chosen, renderer);
         };
         std::cout << "Replay will be written to " << replay_path << "\n";

@@ -165,6 +165,8 @@ struct PlayerState {
     bool unit_died_in_beginning_this_turn = false;
     // Turn-scoped effects of a resolved spell (reset in resetTurnTracking):
     bool units_enter_ready_this_turn = false;   // "Units you play this turn enter ready" (Confront, Bushwhack)
+    bool gear_died_this_turn = false;           // a gear this player controlled died this turn
+    int quote_play_discount = 0;                // [1] off the play being priced or paid (Hunters' Circle)
     bool unit_died_this_turn = false;           // a unit this player controlled died this turn (Spoils of War)
     // How many units this player controlled died this turn, and how many of
     // those during their own Beginning Phase: "the first time a friendly unit
@@ -422,6 +424,7 @@ struct PlayerState {
         unit_died_in_beginning_this_turn = false;
         units_enter_ready_this_turn = false;
         unit_died_this_turn = false;
+        gear_died_this_turn = false;
         unit_deaths_this_turn = 0;
         unit_deaths_in_beginning_this_turn = 0;
         buff_might_bonus_this_turn = 0;
@@ -452,6 +455,8 @@ struct BattlefieldState {
     int friendly_spell_discount_power = 0;  // Sandswept Tomb: spells choosing friendly units here cost [A] less
     // "Any player may pay [A]... as an additional cost to play a <tag>. If they
     // do, they play it to this battlefield." (Dragon Roost). 0 = no such offer.
+    int first_play_discount = 0;          // Hunters' Circle
+    int played_here_turn[2] = {-1, -1};   // last turn each player played a unit/gear here
     int paid_play_power = 0;
     std::string paid_play_tag;
     int empower_cost_reduction[2] = {0, 0}; // Risen Altar: per-player [Empower] discount for units here
